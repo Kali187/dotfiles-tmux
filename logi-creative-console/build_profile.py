@@ -170,12 +170,77 @@ def argb(hex_rgb: str, alpha: int = 255) -> int:
     return (alpha << 24) | int(hex_rgb.lstrip("#"), 16)
 
 
-def icon_svg(name: str) -> str:
+TRACE_SCALE = 20  # px per Lucide unit when tracing (24 units -> 480 px)
+TRACE_PAD = 2     # units of empty margin, so every traced outline closes
+
+
+def lucide_svg(name: str) -> str:
     return (LUCIDE / f"{name}.svg").read_text()
 
 
+def _rdp(points: list[tuple[float, float]], eps: float) -> list[tuple[float, float]]:
+    """Ramer-Douglas-Peucker simplification of an open polyline."""
+    if len(points) < 3:
+        return points
+    (x1, y1), (x2, y2) = points[0], points[-1]
+    dx, dy = x2 - x1, y2 - y1
+    norm = (dx * dx + dy * dy) ** 0.5 or 1e-9
+    worst, idx = 0.0, 0
+    for i in range(1, len(points) - 1):
+        x0, y0 = points[i]
+        d = abs(dy * x0 - dx * y0 + x2 * y1 - y2 * x1) / norm
+        if d > worst:
+            worst, idx = d, i
+    if worst <= eps:
+        return [points[0], points[-1]]
+    return _rdp(points[: idx + 1], eps)[:-1] + _rdp(points[idx:], eps)
+
+
+_OUTLINES: dict[str, str] = {}
+
+
+def icon_svg(name: str) -> str:
+    """The Lucide icon with its strokes turned into filled outline shapes.
+
+    Options+ draws key icons with a renderer that fills shapes and ignores strokes, so a
+    stroke-only Lucide icon turns into solid blocks or vanishes. Logitech's own icons are
+    filled outlines (fill-rule evenodd). This renders the icon large, traces the edge of
+    the lines with contourpy and writes the result as one evenodd path.
+    """
+    if name in _OUTLINES:
+        return _OUTLINES[name]
+    import numpy as np
+    import contourpy
+
+    size = (24 + 2 * TRACE_PAD) * TRACE_SCALE
+    src = lucide_svg(name).replace("currentColor", "#FFFFFF")
+    src = src.replace('viewBox="0 0 24 24"', f'viewBox="{-TRACE_PAD} {-TRACE_PAD} {24 + 2 * TRACE_PAD} {24 + 2 * TRACE_PAD}"')
+    png = subprocess.run(["rsvg-convert", "-w", str(size), "-h", str(size)],
+                         input=src.encode(), capture_output=True, check=True).stdout
+    alpha = np.asarray(Image.open(io.BytesIO(png)).convert("RGBA"))[:, :, 3].astype(float) / 255
+    lines = contourpy.contour_generator(z=alpha, line_type="Separate").lines(0.5)
+    parts = []
+    for ring in lines:
+        pts = [(float(x), float(y)) for x, y in ring]
+        if len(pts) < 4:
+            continue
+        # A closed ring starts and ends on the same point, which RDP cannot measure
+        # against, so simplify its two halves separately.
+        mid = len(pts) // 2
+        pts = _rdp(pts[: mid + 1], 0.35)[:-1] + _rdp(pts[mid:], 0.35)
+        if len(pts) < 4:
+            continue
+        coords = [f"{x / TRACE_SCALE - TRACE_PAD:.2f} {y / TRACE_SCALE - TRACE_PAD:.2f}" for x, y in pts]
+        parts.append("M" + " L".join(coords) + " Z")
+    svg = ('<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none">\n'
+           f'<path fill-rule="evenodd" clip-rule="evenodd" fill="#FFFFFF" d="{" ".join(parts)}"/>\n</svg>\n')
+    _OUTLINES[name] = svg
+    return svg
+
+
 def render_icon(name: str, colour: str, px: int) -> Image.Image:
-    svg = icon_svg(name).replace("currentColor", colour)
+    """Render the outline version, so the previews show what the Keypad gets."""
+    svg = icon_svg(name).replace("#FFFFFF", colour)
     png = subprocess.run(["rsvg-convert", "-w", str(px), "-h", str(px)],
                          input=svg.encode(), capture_output=True, check=True).stdout
     return Image.open(io.BytesIO(png)).convert("RGBA")
