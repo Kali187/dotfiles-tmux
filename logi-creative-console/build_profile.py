@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build Logi Options+ profiles (.lp5) for the MX Creative Console that drive tmux.
+"""Build Logi Options+ profiles (.lp5) for the MX Creative Console: tmux and Claude Code.
 
 The profile is tied to WezTerm (com.github.wez.wezterm), so the Keypad switches to it
 whenever WezTerm is the front app. Most keys run a macro: the tmux prefix (Ctrl+B), a short
@@ -12,8 +12,8 @@ ApplicationInfo.json, ProfileInfo.json, ActionImages/*.png (192 px key images),
 ActionIcons/*.ict (editable icon layouts) and metadata/*.
 
 Usage: build_profile.py [--out DIR]
-Writes "tmux (WezTerm).lp5" (Keypad) and "tmux (WezTerm) Dialpad.lp5", plus a
-preview PNG per Keypad page, an overview sheet and a Dialpad schematic.
+Writes "tmux (WezTerm).lp5" and "Claude (WezTerm).lp5" (Keypad) and
+"tmux (WezTerm) Dialpad.lp5", plus preview PNGs per page and profile, and a Dialpad schematic.
 """
 from __future__ import annotations
 
@@ -52,10 +52,16 @@ KC = {
     "1": 18, "2": 19, "3": 20, "4": 21, "6": 22, "5": 23, "9": 25, "7": 26, "-": 27,
     "8": 28, "0": 29, "]": 30, "o": 31, "u": 32, "[": 33, "i": 34, "p": 35, "l": 37,
     "j": 38, "k": 40, ";": 41, ",": 43, "n": 45, "m": 46, "tab": 48, "space": 49,
+    "return": 36, "escape": 53, "down": 125, "up": 126,
 }
 # Logi's cross-platform key names (Windows virtual-key style).
 CODE = {"-": "OemMinus", "[": "Oem4", "]": "Oem6", ";": "Oem1", ",": "OemComma",
-        "tab": "Tab", "space": "Space"}
+        "tab": "Tab", "space": "Space", "return": "Return", "escape": "Escape",
+        "up": "ArrowUp", "down": "ArrowDown"}
+ARROWS = {"up", "down"}
+ARROW_FLAGS = 0xA00000  # macOS adds the numeric-pad and function bits to arrow keys
+# Characters that named keys produce (Shift+Tab is the back-tab character).
+KEY_CHARS = {"tab": "\t", "space": " ", "return": "\r", "escape": "\x1b", "up": "", "down": ""}
 # Modifier: (code name, display name, NSEvent flag incl. the left-side device bit).
 MODS = {
     "cmd": ("ControlOrCommand", "Cmd", 0x100008),
@@ -82,29 +88,48 @@ def keyboard_key(key: str, *mods: str) -> str:
     code = "+".join([MODS[m][0] for m in mods] + [key_code_name(key)])
     # Display order in Logi's own strings: Cmd, Opt, Ctrl, Shift.
     disp_order = [m for m in ["cmd", "opt", "ctrl", "shift"] if m in mods]
-    label = key.upper() if len(key) == 1 else key.capitalize()
+    label = key.upper() if len(key) == 1 else CODE.get(key, key.capitalize())
     disp = "+".join([MODS[m][1] for m in disp_order] + [label])
-    flags = sum(MODS[m][2] for m in mods)
-    if "ctrl" in mods and key.isalpha():
+    flags = sum(MODS[m][2] for m in mods) + (ARROW_FLAGS if key in ARROWS else 0)
+    if key == "tab" and "shift" in mods:
+        chars = "\x19"
+    elif key in KEY_CHARS:
+        chars = KEY_CHARS[key]
+    elif "ctrl" in mods and len(key) == 1 and key.isalpha():
         chars = chr(ord(key) - 96)  # control character, e.g. Ctrl+B -> \x02
     elif "opt" in mods:
         chars = OPTION.get(key, "")
     elif "shift" in mods:
         chars = SHIFTED.get(key, key.upper())
     else:
-        chars = {"tab": "\t", "space": " "}.get(key, key)
+        chars = key
     return f"{code}___{LCID}___{disp}___mac-{KC[key]}{SEP}{flags}{SEP}{chars}{SEP}{LAYOUT}"
 
 
 PREFIX = keyboard_key("b", "ctrl")
 
+
+def stable_id(key: str) -> str:
+    """A fixed profile id, so the switch keys keep pointing at the right profile."""
+    return uuid.uuid5(uuid.NAMESPACE_URL, f"kali187/logi-creative-console/{key}").hex.upper()
+
+
+TMUX_ID = stable_id("tmux-wezterm-keypad")
+CLAUDE_ID = stable_id("claude-wezterm-keypad")
+DIALPAD_ID = stable_id("tmux-wezterm-dialpad")
+CLAUDE_PROFILE_NAME = "Claude (WezTerm)"
+
 # ---------------------------------------------------------------- the layout
 # Colours (RGB) by kind of action.
-PANE, WINDOW, CREATE, RESIZE, SESSION, DANGER, TOOL = (
-    "#4FC3F7", "#FFB74D", "#81C784", "#B39DDB", "#4DB6AC", "#EF5350", "#ECEFF1")
+PANE, WINDOW, CREATE, RESIZE, SESSION, DANGER, TOOL, CLAUDE = (
+    "#4FC3F7", "#FFB74D", "#81C784", "#B39DDB", "#4DB6AC", "#EF5350", "#ECEFF1", "#E58F6F")
 
-# Each key: (label, lucide icon, colour, kind, key, mods, tmux action for the docs)
-#   kind "prefix" = Ctrl+B then key; "hold" = single shortcut, repeats while held.
+# Each key: (label, lucide icon, colour, kind, key, mods, what it does, for the docs)
+#   "prefix"  Ctrl+B, a pause, then key+mods
+#   "hold"    one shortcut that repeats while held
+#   "keys"    a sequence: key is a list of (key, mods), with short pauses between
+#   "text"    types key as text; mods ("submit",) presses Return after it
+#   "profile" switches the Keypad to the profile whose id is in key
 PAGES = [
     ("Navigate", [
         ("Prev window", "chevrons-left", WINDOW, "prefix", "p", (), "previous-window"),
@@ -147,8 +172,48 @@ PAGES = [
         ("Command", "terminal", TOOL, "prefix", ";", ("shift",), "command-prompt (prefix :)"),
         ("Next session", "circle-chevron-right", SESSION, "prefix", "0", ("shift",), "switch-client -n (prefix ))"),
         ("Claude asks", "message-circle-question", WINDOW, "prefix", "q", ("shift",), "go to the asking Claude window (prefix Q)"),
-        ("Rename sess", "pencil-line", SESSION, "prefix", "4", ("shift",), "rename-session prompt (prefix $)"),
+        ("Claude keys", "bot", CLAUDE, "profile", CLAUDE_ID, (), "switch the Keypad to the Claude profile"),
         ("Detach", "log-out", DANGER, "prefix", "d", (), "detach-client"),
+    ]),
+]
+
+# Claude Code in the active pane (keys from the Claude Code docs, checked 9 Dec 2026).
+# Permission prompts: Up/Down pick an option, Return confirms, Esc declines.
+SLASH = CLAUDE
+CLAUDE_PAGES = [
+    ("Answer", [
+        ("Choice up", "chevron-up", PANE, "hold", "up", (), "Up: previous option, or previous prompt"),
+        ("Confirm", "corner-down-left", CREATE, "hold", "return", (), "Return: confirm the option or send the prompt"),
+        ("Choice down", "chevron-down", PANE, "hold", "down", (), "Down: next option"),
+        ("Stop / No", "circle-stop", DANGER, "hold", "escape", (), "Esc: interrupt Claude, or decline a prompt"),
+        ("Mode", "shield-half", RESIZE, "hold", "tab", ("shift",), "Shift+Tab: cycle permission modes"),
+        ("New line", "wrap-text", TOOL, "hold", "j", ("ctrl",), "Ctrl+J: new line without sending"),
+        ("Claude asks", "message-circle-question", WINDOW, "prefix", "q", ("shift",), "tmux prefix Q: go to the asking Claude window"),
+        ("Clear input", "delete", DANGER, "hold", "c", ("ctrl",), "Ctrl+C: clear the prompt (twice on empty exits)"),
+        ("tmux keys", "square-terminal", WINDOW, "profile", TMUX_ID, (), "switch the Keypad to the tmux profile"),
+    ]),
+    ("Session", [
+        ("Compact", "shrink", SLASH, "text", "/compact", ("submit",), "/compact: summarise to free context"),
+        ("Context", "gauge", SLASH, "text", "/context", ("submit",), "/context: show context use"),
+        ("Usage", "chart-no-axes-column", SLASH, "text", "/usage", ("submit",), "/usage: cost and plan limits"),
+        ("Model", "cpu", SLASH, "text", "/model", ("submit",), "/model: open the model picker"),
+        ("Resume", "history", SLASH, "text", "/resume", ("submit",), "/resume: pick a session to resume"),
+        ("Rewind", "rewind", SLASH, "text", "/rewind", ("submit",), "/rewind: roll back conversation or code"),
+        ("Transcript", "scroll-text", SESSION, "hold", "o", ("ctrl",), "Ctrl+O: transcript with tool detail"),
+        ("Tasks", "list-todo", SESSION, "hold", "t", ("ctrl",), "Ctrl+T: show or hide the to-do list"),
+        ("tmux keys", "square-terminal", WINDOW, "profile", TMUX_ID, (), "switch the Keypad to the tmux profile"),
+    ]),
+    ("Tools", [
+        ("Wrap up", "package-check", SLASH, "text", "/wrap-up-session", ("submit",), "/wrap-up-session: session note and transcript"),
+        ("Code review", "scan-search", SLASH, "text", "/code-review", ("submit",), "/code-review: review the current diff"),
+        ("Simplify", "sparkles", SLASH, "text", "/simplify", ("submit",), "/simplify: clean up the changed code"),
+        ("Edit prompt", "square-pen", TOOL, "hold", "g", ("ctrl",), "Ctrl+G: open the prompt in the editor"),
+        ("Paste image", "image", TOOL, "hold", "v", ("ctrl",), "Ctrl+V: paste an image from the clipboard"),
+        ("History", "search", SESSION, "hold", "r", ("ctrl",), "Ctrl+R: search earlier prompts"),
+        ("Background", "arrow-down-to-line", SESSION, "keys", [("b", ("ctrl",)), ("b", ("ctrl",))], (),
+         "Ctrl+B twice: send a running command to the background (tmux needs two)"),
+        ("Clear chat", "eraser", DANGER, "text", "/clear", (), "types /clear; press Confirm to start a new chat"),
+        ("tmux keys", "square-terminal", WINDOW, "profile", TMUX_ID, (), "switch the Keypad to the tmux profile"),
     ]),
 ]
 
@@ -296,20 +361,64 @@ def uid() -> str:
     return uuid.uuid4().hex.upper()
 
 
-def macro(name: str, label: str, key: str, mods: tuple) -> dict:
-    a, b = uid(), uid()
+TEXT_PAUSE_MS = 150  # lets Claude Code's slash-command menu settle before Return
+
+
+def macro(name: str, label: str, steps: list[tuple[str, object]]) -> dict:
+    """A macro of steps: ("key", keyboardKey string), ("text", str) or ("sleep", ms)."""
+    actions, cmds = [], []
+    for kind, value in steps:
+        if kind == "sleep":
+            actions.append(f"$@Generic___@Sleep___{value}")
+            continue
+        n = uid()
+        actions.append(n)
+        if kind == "key":
+            template, params = "$@Generic___@KeyboardKey", {"$type": DICT_T, "keyboardKey": value}
+        else:
+            template, params = "$@Generic___@SendText", {"$type": DICT_T, "text": value, "useClipboard": "false"}
+        cmds.append({"$type": "Loupedeck.Service.MacroActionEditorCommand, LoupedeckService",
+                     "name": n, "templateName": template, "actionParameters": params})
     return {
         "$type": "Loupedeck.Service.ApplicationProfileMacroCommand, LoupedeckService",
         "isCommand": True, "name": name, "displayName": label, "description": "",
         "groupName": "", "superGroupName": "@macro", "supportedOs": "All",
         "supportedModes": ["main"], "showAsSingleAction": False, "isMultiState": False,
-        "actions": [a, f"$@Generic___@Sleep___{PREFIX_PAUSE_MS}", b],
-        "actionEditorCommands": [
-            {"$type": "Loupedeck.Service.MacroActionEditorCommand, LoupedeckService", "name": n,
-             "templateName": "$@Generic___@KeyboardKey",
-             "actionParameters": {"$type": DICT_T, "keyboardKey": k}}
-            for n, k in ((a, PREFIX), (b, keyboard_key(key, *mods)))
-        ],
+        "actions": actions, "actionEditorCommands": cmds,
+    }
+
+
+def macro_steps(kind: str, key, mods: tuple) -> list[tuple[str, object]]:
+    if kind == "prefix":
+        return [("key", PREFIX), ("sleep", PREFIX_PAUSE_MS), ("key", keyboard_key(key, *mods))]
+    if kind == "keys":
+        steps: list[tuple[str, object]] = []
+        for k, m in key:
+            if steps:
+                steps.append(("sleep", PREFIX_PAUSE_MS))
+            steps.append(("key", keyboard_key(k, *m)))
+        return steps
+    if kind == "text":
+        steps = [("text", key)]
+        if "submit" in mods:
+            steps += [("sleep", TEXT_PAUSE_MS), ("key", keyboard_key("return"))]
+        return steps
+    raise ValueError(kind)
+
+
+def change_profile(name: str, label: str, profile_id: str) -> dict:
+    return {
+        "$type": "Loupedeck.Service.ApplicationProfileCommand, LoupedeckService",
+        "isCommand": True, "name": name, "templateActionName": "$@Generic___@ChangeProfile",
+        "actionParameters": {
+            "$type": "Loupedeck.ActionEditorActionParameters, PluginApi",
+            "parameters": {"$type": "Loupedeck.StringDictionaryNoCase, PluginApi",
+                           "deviceType": KEYPAD, "applicationName": APP_BUNDLE,
+                           "profileName": profile_id},
+            "count": 3},
+        "displayName": label, "description": "Switches current device profile to selected one",
+        "groupName": "", "superGroupName": "@navigation", "isProfileAction": True,
+        "isMultiState": False, "isResetCommand": False, "adjustmentName": None, "states": None,
     }
 
 
@@ -337,10 +446,13 @@ class Actions:
         self.files: dict[str, bytes] = {}
 
     def press(self, label, icon, colour, kind, key, mods, key_image=True) -> tuple[str, Image.Image]:
-        if kind == "prefix":
+        if kind in ("prefix", "keys", "text"):
             short = uid()
             ref = f"$@Generic___@Macro___{short}"
-            self.macros.append(macro(short, label, key, mods))
+            self.macros.append(macro(short, label, macro_steps(kind, key, mods)))
+        elif kind == "profile":
+            ref = f"$@Generic___@ProfileAction___{uid()}"
+            self.actions.append(change_profile(ref, label, key))
         else:
             ref = f"$@Generic___@ProfileAction___{uid()}"
             self.actions.append(profile_action(ref, label, key, mods))
@@ -371,10 +483,14 @@ def preview_entry(cid: int, ref: str, label: str, img: Image.Image | None) -> di
     return entry
 
 
-def package(out: Path, device: str, display_name: str, description: str, acts: Actions,
-            press_pages: list[dict], rotate_pages: list[dict], preview: dict) -> Path:
-    """Write one .lp5 file in the layout of Options+'s own exports."""
-    profile_id, workspace_id = uid(), uid()
+def package(out: Path, device: str, profile_id: str, default_id: str, display_name: str,
+            description: str, acts: Actions, press_pages: list[dict], rotate_pages: list[dict],
+            preview: dict) -> Path:
+    """Write one .lp5 file in the layout of Options+'s own exports.
+
+    default_id names the app's default profile: the tmux profile, for both Keypad files.
+    """
+    workspace_id = uid()
     layout = {
         "$type": "Loupedeck.Service.Devices.Loupedeck7Devices.ProfileLayout7, LoupedeckService",
         "deviceType": device, "profileFlags": "None",
@@ -407,7 +523,7 @@ def package(out: Path, device: str, display_name: str, description: str, acts: A
         "nativePluginName": None, "hasNativePlugin": False, "processOrBundleName": APP_BUNDLE,
         "modes": [{"$type": "Loupedeck.Service.ApplicationMode, LoupedeckService",
                    "name": "main", "parentModeName": None, "displayName": "Main"}],
-        "defaultProfileName": profile_id, "isEnabled": True,
+        "defaultProfileName": default_id, "isEnabled": True,
     }
     yaml = (f"type: Profile5\nname: {profile_id}\ndisplayName: {display_name}\n"
             "version: 1.0.0.0\ndescription: tmux navigation for WezTerm\nauthor: \n"
@@ -436,10 +552,25 @@ def package(out: Path, device: str, display_name: str, description: str, acts: A
     return lp5
 
 
-def build_keypad(out: Path) -> Path:
+KEYPAD_PROFILES = [
+    {"name": PROFILE_NAME, "id": TMUX_ID, "pages": lambda: PAGES, "short": "tmux",
+     "description": "Navigate tmux windows, panes and sessions from the Keypad. "
+                    "Ctrl+B is the prefix; resize keys repeat while held.",
+     "legend": [("Panes", PANE), ("Windows", WINDOW), ("Create", CREATE), ("Resize (hold)", RESIZE),
+                ("Sessions", SESSION), ("Tools", TOOL), ("Close / detach", DANGER), ("Claude", CLAUDE)]},
+    {"name": CLAUDE_PROFILE_NAME, "id": CLAUDE_ID, "pages": lambda: CLAUDE_PAGES, "short": "Claude",
+     "description": "Claude Code in the active WezTerm pane: answer prompts, run slash "
+                    "commands and toggle views.",
+     "legend": [("Choose", PANE), ("Confirm", CREATE), ("Stop / clear", DANGER), ("Mode", RESIZE),
+                ("Slash commands", SLASH), ("Views", SESSION), ("Input", TOOL), ("tmux", WINDOW)]},
+]
+
+
+def build_keypad(out: Path, spec: dict) -> Path:
     acts = Actions()
     pages, preview, key_images = [], [], []
-    for p_index, (title, keys) in enumerate(PAGES):
+    page_list = spec["pages"]()
+    for p_index, (title, keys) in enumerate(page_list):
         controls, imgs = [], []
         for cid, (label, icon, colour, kind, key, mods, _doc) in enumerate(keys):
             ref, img = acts.press(label, icon, colour, kind, key, mods)
@@ -449,11 +580,9 @@ def build_keypad(out: Path) -> Path:
                 preview.append(preview_entry(cid, ref, label, img))
         key_images.append(imgs)
         pages.append(page(title, controls))
-    lp5 = package(out, KEYPAD, PROFILE_NAME,
-                  "Navigate tmux windows, panes and sessions from the Keypad. "
-                  "Ctrl+B is the prefix; resize keys repeat while held.",
+    lp5 = package(out, KEYPAD, spec["id"], TMUX_ID, spec["name"], spec["description"],
                   acts, pages, [], {"buttonPages": preview, "encoderPages": []})
-    write_previews(out, key_images)
+    write_previews(out, spec, page_list, key_images)
     return lp5
 
 
@@ -466,7 +595,7 @@ def build_dialpad(out: Path) -> Path:
         button_preview.append(preview_entry(cid, ref, label, img))
         button_imgs.append(img)
     # The dial (control 0) and roller (control 1) keep no action.
-    lp5 = package(out, DIALPAD, f"{PROFILE_NAME} Dialpad",
+    lp5 = package(out, DIALPAD, DIALPAD_ID, DIALPAD_ID, f"{PROFILE_NAME} Dialpad",
                   "tmux from the Dialpad: the four buttons zoom, cycle panes and pick "
                   "windows or sessions. The dial and roller have no action.",
                   acts, [page("Page (1)", buttons)], [page("Dial Page", [control(0), control(1)])],
@@ -476,7 +605,7 @@ def build_dialpad(out: Path) -> Path:
 
 
 # ---------------------------------------------------------------- preview screens
-def keypad(title: str, page_no: int, imgs: list[Image.Image], key_px: int = 150) -> Image.Image:
+def keypad(title: str, page_no: int, n_pages: int, imgs: list[Image.Image], key_px: int = 150) -> Image.Image:
     """Mock-up of the Keypad: 3x3 LCD keys, page title and page dots."""
     gap, pad, head = 22, 34, 70
     w = pad * 2 + key_px * 3 + gap * 2
@@ -499,37 +628,38 @@ def keypad(title: str, page_no: int, imgs: list[Image.Image], key_px: int = 150)
     for x, ch in ((pad + 40, "‹"), (w - pad - 40, "›")):
         d.rounded_rectangle((x - 34, by - 20, x + 34, by + 20), 14, fill=(30, 30, 33, 255))
         d.text((x, by - 2), ch, font=f_btn, fill=(200, 200, 205, 255), anchor="mm")
-    n = len(PAGES)
+    n = n_pages
     for i in range(n):
         cx = w / 2 + (i - (n - 1) / 2) * 26
         d.ellipse((cx - 6, by - 6, cx + 6, by + 6), fill="white" if i == page_no - 1 else (90, 90, 96, 255))
     return img
 
 
-def write_previews(out: Path, key_images: list[list[Image.Image]]) -> None:
+def write_previews(out: Path, spec: dict, page_list: list, key_images: list[list[Image.Image]]) -> None:
     shots = []
-    for i, ((title, _), imgs) in enumerate(zip(PAGES, key_images), start=1):
-        shot = keypad(title, i, imgs)
-        shot.convert("RGB").save(out / f"Page {i} - {title.replace('&', 'and')}.png")
+    for i, ((title, _), imgs) in enumerate(zip(page_list, key_images), start=1):
+        shot = keypad(title, i, len(page_list), imgs)
+        shot.convert("RGB").save(out / f"{spec['short']} - Page {i} - {title.replace('&', 'and')}.png")
         shots.append(shot)
     # Overview: all pages side by side, with a colour legend.
     sw, sh = shots[0].size
     gap = 30
     legend_h = 70
-    sheet = Image.new("RGB", (sw * 2 + gap * 3, sh * 2 + gap * 3 + legend_h), (16, 16, 18))
+    rows = (len(shots) + 1) // 2
+    sheet = Image.new("RGB", (sw * 2 + gap * 3, sh * rows + gap * (rows + 1) + legend_h), (16, 16, 18))
     for i, s in enumerate(shots):
         r, c = divmod(i, 2)
         sheet.paste(s.convert("RGB"), (gap + c * (sw + gap), gap + r * (sh + gap)))
     d = ImageDraw.Draw(sheet)
     f = ImageFont.truetype(FONT, 24)
-    items = [("Panes", PANE), ("Windows", WINDOW), ("Create", CREATE), ("Resize (hold)", RESIZE),
-             ("Sessions", SESSION), ("Tools", TOOL), ("Close / detach", DANGER)]
+    items = spec["legend"]
+    f = ImageFont.truetype(FONT, 22)
     x, y = gap + 10, sheet.height - legend_h + 10
     for name, col in items:
         d.rounded_rectangle((x, y + 6, x + 26, y + 32), 6, fill=col)
         d.text((x + 36, y + 19), name, font=f, fill="white", anchor="lm")
-        x += 50 + d.textlength(name, font=f) + 20
-    sheet.save(out / "Overview - all pages.png")
+        x += 50 + d.textlength(name, font=f) + 8
+    sheet.save(out / f"{spec['short']} - Overview.png")
 
 
 def write_dialpad_preview(out: Path, button_imgs: list[Image.Image]) -> None:
@@ -571,7 +701,8 @@ def main() -> None:
     ap.add_argument("--out", type=Path, default=HERE / "build")
     out = ap.parse_args().out
     out.mkdir(parents=True, exist_ok=True)
-    print(build_keypad(out))
+    for spec in KEYPAD_PROFILES:
+        print(build_keypad(out, spec))
     print(build_dialpad(out))
 
 
