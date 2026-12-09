@@ -3,7 +3,7 @@
 `build_profile.py` builds two Logi Options+ profiles, one for each half of the console:
 
 - `build/tmux (WezTerm).lp5` for the Keypad (9 screen keys, 4 pages);
-- `build/tmux (WezTerm) Dialpad.lp5` for the Dialpad (dial, roller and 4 buttons).
+- `build/tmux (WezTerm) Dialpad.lp5` for the Dialpad's 4 buttons.
 
 Both belong to WezTerm, so the console switches to them when WezTerm is the front app.
 
@@ -20,8 +20,10 @@ Both belong to WezTerm, so the console switches to them when WezTerm is the fron
 ## How the keys work
 
 - Most keys run a macro: Ctrl+B (the tmux prefix), a 40 ms pause, then the command key.
-- The four **Grow** keys send Option+H/J/K/L, the tmux root bindings `M-h/j/k/l`.
-  Hold one to keep resizing. WezTerm treats Left Option as Alt, so these keys reach tmux.
+- **Grow up**, **Grow left** and **Grow down** send Option+K/H/J, the tmux root bindings
+  `M-k/h/j`. Hold one to keep resizing. WezTerm treats Left Option as Alt, so these keys reach tmux.
+- **Grow right** sends prefix L instead (resize by 5 cells per press). WezTerm binds Option+L to
+  its launcher, so `M-l` never reaches tmux.
 - **Close pane** and **Close window** ask y/n in tmux before they close anything.
 
 ## Pages
@@ -37,21 +39,19 @@ Both belong to WezTerm, so the console switches to them when WezTerm is the fron
 
 | Control | Action |
 | --- | --- |
-| Dial | turn left: previous window · turn right: next window |
-| Roller | roll up: pane above · roll down: pane below |
 | Button 1 | Zoom pane |
 | Button 2 | Next pane |
 | Button 3 | Pick window |
 | Button 4 | Pick session |
 
-Each dial or roller step sends Ctrl+B and the key. Button numbers follow the control numbers
+The dial and roller have no action in this profile. Button numbers follow the control numbers
 in Options+, which shows which physical button is which.
 
 The preview PNGs in `build/` show each Keypad page and a Dialpad schematic.
 
 ## Changing it
 
-Edit the `PAGES`, `DIAL_BUTTONS` and `DIAL_ROTATE` lists in `build_profile.py`: label, Lucide icon name, colour, kind, key and
+Edit the `PAGES` and `DIAL_BUTTONS` lists in `build_profile.py`: label, Lucide icon name, colour, kind, key and
 modifiers. Icons come from the Lucide set in iCloud Drive (`-ASSETS-ICONS/lucide-icons`).
 The bindings match `~/.config/tmux/tmux.conf` and its plugins (pain-control, sessionist,
 sidebar). Change a binding there, and change it here too.

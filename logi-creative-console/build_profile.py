@@ -3,13 +3,13 @@
 
 The profile is tied to WezTerm (com.github.wez.wezterm), so the Keypad switches to it
 whenever WezTerm is the front app. Most keys run a macro: the tmux prefix (Ctrl+B), a short
-pause, then the command key. The resize keys send Option+H/J/K/L directly (tmux root
-bindings M-h/j/k/l), so holding them keeps resizing.
+pause, then the command key. Three resize keys send Option+K/H/J directly (tmux root
+bindings M-h/j/k), so holding them keeps resizing. Grow right uses prefix L,
+because WezTerm keeps Option+L for its launcher.
 
 The .lp5 format follows the owner's own exported vscode.lp5: a zip holding
 ApplicationInfo.json, ProfileInfo.json, ActionImages/*.png (192 px key images),
-ActionIcons/*.ict (editable icon layouts) and metadata/*. The dial and roller use
-the MacroAdjustment format of Logitech's own Figma Dialpad profile (actionsLeft/Right).
+ActionIcons/*.ict (editable icon layouts) and metadata/*.
 
 Usage: build_profile.py [--out DIR]
 Writes "tmux (WezTerm).lp5" (Keypad) and "tmux (WezTerm) Dialpad.lp5", plus a
@@ -134,7 +134,7 @@ PAGES = [
         ("Paste", "clipboard-paste", TOOL, "prefix", "]", (), "paste-buffer"),
         ("Grow left", "arrow-left-from-line", RESIZE, "hold", "h", ("opt",), "resize-pane -L 1 (M-h), hold"),
         ("Pane numbers", "hash", PANE, "prefix", "q", (), "display-panes"),
-        ("Grow right", "arrow-right-from-line", RESIZE, "hold", "l", ("opt",), "resize-pane -R 1 (M-l), hold"),
+        ("Grow right", "arrow-right-from-line", RESIZE, "prefix", "l", ("shift",), "resize-pane -R 5 (prefix L); WezTerm keeps Option+L for its launcher"),
         ("Sidebar", "folder-tree", TOOL, "prefix", "tab", (), "tmux-sidebar toggle"),
         ("Grow down", "arrow-down-from-line", RESIZE, "hold", "j", ("opt",), "resize-pane -D 1 (M-j), hold"),
         ("Close window", "trash-2", DANGER, "prefix", "7", ("shift",), "kill-window (prefix &), asks y/n"),
@@ -152,18 +152,13 @@ PAGES = [
     ]),
 ]
 
-# Dialpad: four buttons (control 0-3) and two rotating controls (0 = dial, 1 = roller).
-# Options+ shows which physical button is which control; the preview is a schematic.
+# Dialpad: four buttons (control 0-3). The dial and roller stay unassigned (the owner's
+# choice, 9 Dec 2026). Options+ shows which physical button is which control.
 DIAL_BUTTONS = [
     ("Zoom pane", "maximize-2", PANE, "prefix", "z", (), "resize-pane -Z (toggle)"),
     ("Next pane", "square-dashed-mouse-pointer", PANE, "prefix", "o", (), "select-pane -t :.+"),
     ("Pick window", "layout-list", WINDOW, "prefix", "w", (), "choose-tree -Zw"),
     ("Pick session", "layers", SESSION, "prefix", "s", (), "choose-tree -Zs"),
-]
-# (label, icon, colour, left turn (key, mods), right turn (key, mods), docs)
-DIAL_ROTATE = [
-    ("Windows", "chevrons-left-right", WINDOW, ("p", ()), ("n", ()), "turn: previous-window / next-window"),
-    ("Panes", "chevrons-up-down", PANE, ("k", ()), ("j", ()), "roll: select-pane -U / -D"),
 ]
 
 # ---------------------------------------------------------------- images
@@ -273,7 +268,6 @@ class Actions:
 
     def __init__(self) -> None:
         self.macros: list[dict] = []
-        self.adjustments: list[dict] = []
         self.actions: list[dict] = []
         self.files: dict[str, bytes] = {}
 
@@ -290,28 +284,6 @@ class Actions:
             self.files[f"ActionImages/{ref}.png"] = png_bytes(img)
         self.files[f"ActionIcons/{ref}.ict"] = ict(label, icon, colour).encode()
         return ref, img
-
-    def rotate(self, label, icon, colour, left, right) -> str:
-        """A dial or roller: each tick left or right sends Ctrl+B and a key."""
-        short = uid()
-        ref = f"$@Generic___@MacroAdjustment___{short}"
-        cmds, sides = [], []
-        for key, mods in (left, right):
-            a, b = uid(), uid()
-            cmds += [{"$type": "Loupedeck.Service.MacroActionEditorCommand, LoupedeckService",
-                      "name": n, "templateName": "$@Generic___@KeyboardKey",
-                      "actionParameters": {"$type": DICT_T, "keyboardKey": k}}
-                     for n, k in ((a, PREFIX), (b, keyboard_key(key, *mods)))]
-            sides.append([a, b])
-        self.adjustments.append({
-            "$type": "Loupedeck.Service.ApplicationProfileMacroAdjustment, LoupedeckService",
-            "isCommand": False, "name": short, "displayName": label, "description": "",
-            "groupName": "", "superGroupName": "@macro", "supportedOs": "All",
-            "supportedModes": ["main"], "showAsSingleAction": False,
-            "actionEditorCommands": cmds, "actionsBefore": [""],
-            "actionsLeft": sides[0], "actionsRight": sides[1], "actionsReset": []})
-        self.files[f"ActionIcons/{ref}.ict"] = ict(label, icon, colour).encode()
-        return ref
 
 
 def control(cid: int, press: str | None = None, rotate: str | None = None) -> dict:
@@ -360,7 +332,7 @@ def package(out: Path, device: str, display_name: str, description: str, acts: A
         "lastModifiedTimeUtc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f0Z"),
         "profileSettings": {"$type": "Loupedeck.DictionaryNoCase`1[[System.String, System.Private.CoreLib]], PluginApi"},
         "actionImages90": None, "actionImages60": None, "wheelImages": None, "actionColors": None,
-        "layout": layout, "macroCommands": acts.macros, "macroAdjustments": acts.adjustments,
+        "layout": layout, "macroCommands": acts.macros, "macroAdjustments": [],
         "profileCommands": [], "profileAdjustments": [], "conversionHistory": None,
         "profileActions": acts.actions,
     }
@@ -428,16 +400,12 @@ def build_dialpad(out: Path) -> Path:
         buttons.append(control(cid, press=ref))
         button_preview.append(preview_entry(cid, ref, label, img))
         button_imgs.append(img)
-    rotates, rotate_preview = [], []
-    for cid, (label, icon, colour, left, right, _doc) in enumerate(DIAL_ROTATE):
-        ref = acts.rotate(label, icon, colour, left, right)
-        rotates.append(control(cid, rotate=ref))
-        rotate_preview.append(preview_entry(cid, ref, label, render_key(label, icon, colour)))
+    # The dial (control 0) and roller (control 1) keep no action.
     lp5 = package(out, DIALPAD, f"{PROFILE_NAME} Dialpad",
-                  "tmux from the Dialpad: the dial steps through windows, the roller "
-                  "through panes, and the four buttons zoom and pick.",
-                  acts, [page("Page (1)", buttons)], [page("Dial Page", rotates)],
-                  {"buttonPages": button_preview, "encoderPages": rotate_preview})
+                  "tmux from the Dialpad: the four buttons zoom, cycle panes and pick "
+                  "windows or sessions. The dial and roller have no action.",
+                  acts, [page("Page (1)", buttons)], [page("Dial Page", [control(0), control(1)])],
+                  {"buttonPages": button_preview, "encoderPages": []})
     write_dialpad_preview(out, button_imgs)
     return lp5
 
@@ -500,7 +468,7 @@ def write_previews(out: Path, key_images: list[list[Image.Image]]) -> None:
 
 
 def write_dialpad_preview(out: Path, button_imgs: list[Image.Image]) -> None:
-    """Schematic of the Dialpad: four buttons, the roller and the dial."""
+    """Schematic of the Dialpad: four buttons; the roller and dial have no action."""
     w, h, k = 900, 520, 150
     img = Image.new("RGB", (w, h), (16, 16, 18))
     d = ImageDraw.Draw(img)
@@ -519,18 +487,15 @@ def write_dialpad_preview(out: Path, button_imgs: list[Image.Image]) -> None:
     d.rounded_rectangle((rx, 110, rx + 46, 420), 22, fill=(28, 28, 31), outline=(90, 90, 96), width=2)
     for yy in range(130, 405, 14):
         d.line((rx + 10, yy, rx + 36, yy), fill=(70, 70, 76), width=2)
-    roll = DIAL_ROTATE[1]
-    d.text((rx + 23, 95), "▲ " + "Pane up", font=f_small, fill=roll[2], anchor="mb")
-    d.text((rx + 23, 438), "▼ " + "Pane down", font=f_small, fill=roll[2], anchor="mt")
+    grey = (120, 120, 128)
+    d.text((rx + 23, 95), "Roller", font=f_small, fill=grey, anchor="mb")
+    d.text((rx + 23, 438), "no action", font=f_small, fill=grey, anchor="mt")
     # Dial
     cx, cy, rr = 690, 265, 150
     d.ellipse((cx - rr, cy - rr, cx + rr, cy + rr), fill=(30, 30, 33), outline=(120, 120, 128), width=4)
     d.ellipse((cx - rr + 26, cy - rr + 26, cx + rr - 26, cy + rr - 26), outline=(70, 70, 76), width=2)
-    dial = DIAL_ROTATE[0]
-    ic = render_icon(dial[1], dial[2], 84)
-    img.paste(ic, (cx - 42, cy - 70), ic)
-    d.text((cx, cy + 34), "Dial", font=f, fill="white", anchor="mm")
-    d.text((cx, cy + 66), "◀ Prev window · Next window ▶", font=f_small, fill=dial[2], anchor="mm")
+    d.text((cx, cy - 12), "Dial", font=f, fill=grey, anchor="mm")
+    d.text((cx, cy + 22), "no action", font=f_small, fill=grey, anchor="mm")
     d.text((w / 2, h - 32), "Button numbers follow the controls in Options+; check which physical button is which.",
            font=f_small, fill=(150, 150, 156), anchor="mm")
     img.save(out / "Dialpad.png")
