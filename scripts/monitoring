@@ -1,0 +1,85 @@
+#!/bin/bash
+# monitoring: open btop, abtop and dtop in tmux, laid out like this:
+#
+#   +--------------+------------+----------+
+#   | btop  (39%)  | abtop (34%)| dtop     |   top row: 60%, in ~/dev
+#   +--------------+------+-----+----------+
+#   | shell (50%)         | shell (50%)    |   bottom row: 40%, in ~/workspace
+#   +---------------------+----------------+
+#
+#   monitoring              outside tmux: new session "monitoring", attached
+#                           inside tmux: asks "new session or a window here?"
+#   monitoring --session    a session, without asking
+#   monitoring --window     a window in the current session, without asking
+#   monitoring --detach     build it, but don't attach or switch (for Claude)
+#
+# A session or window that is already open is reused, never doubled.
+# Exit codes: 0 done, 1 usage, 2 no tmux.
+set -u
+NAME=${MONITORING_NAME:-monitoring}
+TOP_DIR=$HOME/dev
+SHELL_DIR=$HOME/workspace
+
+usage() { sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
+
+mode="" detach=0
+for a in "$@"; do
+  case "$a" in
+    --session) mode=session ;;
+    --window) mode=window ;;
+    --detach) detach=1 ;;
+    -h|--help) usage 0 ;;
+    *) usage 1 ;;
+  esac
+done
+command -v tmux >/dev/null || { echo "monitoring: tmux not found" >&2; exit 2; }
+
+if [ -z "${TMUX:-}" ]; then
+  [ -n "$mode" ] || mode=session
+  [ "$mode" = window ] && ! tmux has-session 2>/dev/null && mode=session
+elif [ -z "$mode" ]; then
+  if [ ! -t 0 ]; then
+    echo "monitoring: inside tmux without a terminal; pass --session or --window" >&2; exit 1
+  fi
+  read -r -p "New tmux session, or a window here? [s/W] " ans
+  case "$ans" in s|S) mode=session ;; *) mode=window ;; esac
+fi
+
+# Split the first pane into the layout and start the three tools. Each tool is
+# typed into a login shell, so quitting it leaves a shell in its pane.
+build() {
+  local top=$1 bottom abtop dtop
+  tmux set-window-option -t "$top" automatic-rename off >/dev/null
+  tmux set-window-option -t "$top" allow-rename off >/dev/null
+  bottom=$(tmux split-window -d -v -l 40% -P -F '#{pane_id}' -t "$top" -c "$SHELL_DIR")
+  abtop=$(tmux split-window -d -h -l 61% -P -F '#{pane_id}' -t "$top" -c "$TOP_DIR")
+  dtop=$(tmux split-window -d -h -l 44% -P -F '#{pane_id}' -t "$abtop" -c "$TOP_DIR")
+  tmux split-window -d -h -l 50% -t "$bottom" -c "$SHELL_DIR"
+  tmux send-keys -t "$top" btop Enter
+  tmux send-keys -t "$abtop" abtop Enter
+  tmux send-keys -t "$dtop" dtop Enter
+  tmux select-pane -t "$bottom"
+}
+
+if [ "$mode" = session ]; then
+  if ! tmux has-session -t "=$NAME" 2>/dev/null; then
+    # Size the new session like this terminal, or like the current tmux window
+    # when there is no terminal (Claude), so the percentages land as drawn.
+    if [ -t 1 ]; then cols=$(tput cols) rows=$(tput lines)
+    else cols=$(tmux display-message -p '#{window_width}' 2>/dev/null || echo 200)
+         rows=$(tmux display-message -p '#{window_height}' 2>/dev/null || echo 50); fi
+    first=$(tmux new-session -d -s "$NAME" -n "$NAME" -x "$cols" -y "$rows" -c "$TOP_DIR" -P -F '#{pane_id}')
+    build "$first"
+  fi
+  [ "$detach" -eq 1 ] && { echo "monitoring: session $NAME is ready"; exit 0; }
+  if [ -n "${TMUX:-}" ]; then tmux switch-client -t "=$NAME"; else exec tmux attach -t "=$NAME"; fi
+else
+  win=$(tmux list-windows -F '#{window_id} #{window_name}' | awk -v n="$NAME" '$2 == n { print $1; exit }')
+  if [ -z "$win" ]; then
+    first=$(tmux new-window -d -n "$NAME" -c "$TOP_DIR" -P -F '#{pane_id}')
+    build "$first"
+    win=$(tmux display-message -p -t "$first" '#{window_id}')
+  fi
+  [ "$detach" -eq 1 ] && { echo "monitoring: window $NAME is ready"; exit 0; }
+  tmux select-window -t "$win"
+fi
