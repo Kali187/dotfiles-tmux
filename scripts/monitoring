@@ -1,11 +1,15 @@
 #!/bin/bash
-# monitoring: open btop, abtop and dtop in tmux, laid out like this:
+# monitoring: open btop, abtop, dtop, tmtop and gopus in tmux, laid out like this:
 #
 #   +--------------+------------+----------+
 #   | btop  (39%)  | abtop (34%)| dtop     |   top row: 60%, in ~/dev
 #   +--------------+------+-----+----------+
-#   | shell (50%)         | shell (50%)    |   bottom row: 40%, in ~/workspace
+#   | tmtop (50%)         | gopus (50%)    |   bottom row: 40%
 #   +---------------------+----------------+
+#
+# tmtop runs in ~/workspace and gopus in ~/dev (it watches the repos under the
+# folder it starts in). A tool that is not installed leaves a plain shell in
+# ~/workspace instead.
 #
 #   monitoring              outside tmux: new session "monitoring", attached
 #                           inside tmux: asks "new session or a window here?"
@@ -55,16 +59,19 @@ fi
 # Split the first pane into the layout and start the three tools. Each tool is
 # typed into a login shell, so quitting it leaves a shell in its pane.
 build() {
-  local top=${1:?build needs a pane id} bottom abtop dtop
+  local top=${1:?build needs a pane id} bottom right abtop dtop right_dir=$SHELL_DIR
+  command -v gopus >/dev/null && right_dir=$TOP_DIR
   tmux set-window-option -t "$top" automatic-rename off >/dev/null
   tmux set-window-option -t "$top" allow-rename off >/dev/null
   bottom=$(tmux split-window -d -v -l 40% -P -F '#{pane_id}' -t "$top" -c "$SHELL_DIR")
   abtop=$(tmux split-window -d -h -l 61% -P -F '#{pane_id}' -t "$top" -c "$TOP_DIR")
   dtop=$(tmux split-window -d -h -l 44% -P -F '#{pane_id}' -t "$abtop" -c "$TOP_DIR")
-  tmux split-window -d -h -l 50% -t "$bottom" -c "$SHELL_DIR"
+  right=$(tmux split-window -d -h -l 50% -P -F '#{pane_id}' -t "$bottom" -c "$right_dir")
   tmux send-keys -t "$top" btop Enter
   tmux send-keys -t "$abtop" abtop Enter
   tmux send-keys -t "$dtop" dtop Enter
+  if command -v tmtop >/dev/null; then tmux send-keys -t "$bottom" tmtop Enter; fi
+  if command -v gopus >/dev/null; then tmux send-keys -t "$right" gopus Enter; fi
   tmux select-pane -t "$bottom"
 }
 
