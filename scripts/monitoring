@@ -9,7 +9,9 @@
 #
 # tmtop runs in ~/workspace and gopus in ~/dev (it watches the repos under the
 # folder it starts in). A tool that is not installed leaves a plain shell in
-# ~/workspace instead.
+# ~/workspace instead. dtop needs Docker: while the Docker daemon is not up
+# (Docker Desktop still starting after a login), its pane says so and waits,
+# then starts dtop. The script itself never waits; Ctrl-C in the pane gives up.
 #
 #   monitoring              outside tmux: new session "monitoring", attached
 #                           inside tmux: asks "new session or a window here?"
@@ -26,6 +28,8 @@ set -u
 NAME=${MONITORING_NAME:-monitoring}
 TOP_DIR=$HOME/dev
 SHELL_DIR=$HOME/workspace
+# Typed into the dtop pane: wait in the pane, not here, until Docker answers.
+DTOP_WHEN_READY='docker info >/dev/null 2>&1 || { echo "Waiting for Docker to start (Ctrl-C to stop)..."; until docker info >/dev/null 2>&1; do sleep 3; done; }; dtop'
 
 usage() { awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "$0"; }
 err() { echo "monitoring: $*" >&2; }
@@ -73,7 +77,11 @@ build() {
   right=$(tmux split-window -d -h -l 50% -P -F '#{pane_id}' -t "$bottom" -c "$right_dir")
   tmux send-keys -t "$top" btop Enter
   tmux send-keys -t "$abtop" abtop Enter
-  tmux send-keys -t "$dtop" dtop Enter
+  if have docker; then
+    tmux send-keys -t "$dtop" "$DTOP_WHEN_READY" Enter
+  else
+    tmux send-keys -t "$dtop" dtop Enter
+  fi
   if have tmtop; then tmux send-keys -t "$bottom" tmtop Enter; fi
   if [ "$gopus" -eq 1 ]; then tmux send-keys -t "$right" gopus Enter; fi
   tmux select-pane -t "$bottom"
