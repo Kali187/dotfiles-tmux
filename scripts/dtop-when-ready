@@ -1,0 +1,29 @@
+#!/bin/bash
+# dtop-when-ready: start dtop once the Docker daemon answers. monitoring types
+# this into its dtop pane, so the pane waits and the monitoring script doesn't.
+#
+# After a login, Docker Desktop can still be starting: dtop would fail at once.
+# Each check of "docker info" is capped at 5 s, because a half-started Docker
+# can accept a connection and never answer. One Ctrl-C gives up (exit 130)
+# and leaves the pane's shell. Without a docker command, dtop starts at once.
+DOCKER_TIMEOUT=5
+
+if command -v docker >/dev/null; then
+  # docker catches SIGINT and exits 130 itself, so a trap is the only way one
+  # Ctrl-C ends the whole wait instead of a single check.
+  trap 'echo; echo "dtop-when-ready: stopped waiting for Docker" >&2; exit 130' INT
+  # perl runs "docker info" as its child and kills it at the cap, then exits 1
+  # itself: a check killed by a signal would make bash print "Alarm clock".
+  probe() {
+    perl -e '$t = shift; defined($p = fork) or exit 1;
+      if (!$p) { exec @ARGV; exit 127 }
+      $SIG{ALRM} = sub { kill "KILL", $p; exit 1 }; alarm $t;
+      waitpid $p, 0; exit($? ? 1 : 0)' "$DOCKER_TIMEOUT" docker info >/dev/null 2>&1
+  }
+  if ! probe; then
+    echo "Waiting for Docker to start (Ctrl-C to stop)..."
+    until probe; do sleep 3; done
+  fi
+  trap - INT
+fi
+exec dtop "$@"
