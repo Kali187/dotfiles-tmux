@@ -7,9 +7,11 @@
 #   | tmtop (50%)         | gopus (50%)    |   bottom row: 40%
 #   +---------------------+----------------+
 #
-# tmtop runs in ~/workspace and gopus in ~/dev (it watches the repos under the
-# folder it starts in). A tool that is not installed leaves a plain shell in
-# ~/workspace instead. dtop needs Docker: its pane runs dtop-when-ready, which
+# tmtop runs in ~/workspace and gopus in ~/dev. gopus watches its "all" profile
+# (~/dev, the vault, ~/workspace and the dotfiles repos). Where the gopus config
+# has no such profile, gopus exits 1 and the pane starts plain gopus, which
+# watches the repos under ~/dev. A tool that is not installed leaves a plain
+# shell in ~/workspace instead. dtop needs Docker: its pane runs dtop-when-ready, which
 # waits there while Docker Desktop is still starting after a login, then starts
 # dtop. The script itself never waits; Ctrl-C in the pane gives up.
 #
@@ -84,7 +86,8 @@ build() {
     tmux send-keys -t "$dtop" dtop Enter
   fi
   if have tmtop; then tmux send-keys -t "$bottom" tmtop Enter; fi
-  if [ "$gopus" -eq 1 ]; then tmux send-keys -t "$right" gopus Enter; fi
+  # The pane's shell decides, so gopus reads the config its own environment names.
+  if [ "$gopus" -eq 1 ]; then tmux send-keys -t "$right" 'gopus --profile all || gopus' Enter; fi
   tmux select-pane -t "$bottom"
 }
 
